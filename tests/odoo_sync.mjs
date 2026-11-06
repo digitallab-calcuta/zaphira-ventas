@@ -32,7 +32,8 @@ test('sync reads the CRM classification and excludes cancelled orders and lines'
     let result = [];
     if (method === 'fields_get' && model === 'sale.order') result = {opportunity_id: {type: 'many2one'}};
     if (method === 'fields_get' && model === 'crm.lead') result = {
-      x_studio_pedido_nuevo_reposicin: {type: 'selection'}, lost_reason_id: {type: 'many2one'}};
+      x_studio_pedido_nuevo_reposicin: {type: 'selection'}, lost_reason_id: {type: 'many2one'},
+      x_studio_rubro_industria: {type: 'selection'}};
     if (method === 'search_read' && model === 'sale.order') result = [{
       id: 101, state: 'sale', date_order: '2026-10-10 12:00:00', amount_total: 1000,
       user_id: [7, 'Ana'], type_id: [1, 'Tradicional'], opportunity_id: [11, 'Lead']
@@ -43,7 +44,8 @@ test('sync reads the CRM classification and excludes cancelled orders and lines'
     }];
     if (method === 'search_read' && model === 'crm.lead') result = [{
       id: 11, user_id: [7, 'Ana'], create_date: '2026-10-01 12:00:00', active: true,
-      x_studio_pedido_nuevo_reposicin: 'Pedido nuevo', lost_reason_id: [3, 'Precio']
+      x_studio_pedido_nuevo_reposicin: 'Pedido nuevo', lost_reason_id: [3, 'Precio'],
+      x_studio_rubro_industria: 'Sanidad'
     }];
     return Response.json({result});
   };
@@ -54,6 +56,8 @@ test('sync reads the CRM classification and excludes cancelled orders and lines'
     const raw = JSON.parse(chunks.join(''));
     assert.equal(raw.meta.orderClassSource, 'crm');
     assert.equal(raw.meta.lostReasonSource, 'crm');
+    assert.equal(raw.meta.industrySource, 'crm_opportunity');
+    assert.equal(raw.dict.IND[raw.O[0][5]], 'Sanidad');
     assert.equal(raw.O[0][8], 1);
     assert.equal(raw.L[0][10], 101);
     assert.equal(raw.C[0][10], 'Precio');
@@ -64,6 +68,7 @@ test('sync reads the CRM classification and excludes cancelled orders and lines'
     const crm = requests.find(request => request.model === 'crm.lead' && request.method === 'search_read');
     assert.ok(crm.kwargs.fields.includes('x_studio_pedido_nuevo_reposicin'));
     assert.ok(crm.kwargs.fields.includes('lost_reason_id'));
+    assert.ok(crm.kwargs.fields.includes('x_studio_rubro_industria'));
   } finally {
     globalThis.fetch = originalFetch;
   }

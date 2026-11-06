@@ -1,18 +1,6 @@
 // Published Apps Script dataset logic, ported without changing the KPI rules.
 const TZ = 'America/Argentina/Buenos_Aires';
 const DATA_FROM = '2026-03-01';
-const INDUSTRIAS_ES = {
-  'Other Services': 'Otros servicios',
-  'Wholesale/Retail': 'Comercio mayorista y minorista',
-  'Public Administration': 'Administración pública',
-  'Health/Social': 'Salud y servicios sociales',
-  Manufacturing: 'Industria manufacturera',
-  Extraterritorial: 'Organismos extraterritoriales',
-  'Finance/Insurance': 'Finanzas y seguros',
-  'Energy supply': 'Suministro de energía',
-  Entertainment: 'Entretenimiento',
-  'Food/Hospitality': 'Gastronomía y hotelería'
-};
 function formatDate(date, zone, pattern) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
     timeZone: zone, year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
@@ -64,6 +52,14 @@ export function buildData_(orders, ordDate, pinfo, lines, catOf, crm, pick, stag
   var ordAttr = {};   // id -> [monIdx, venIdx, canIdx, tipoIdx, dayOff, provinciaIdx]
   var commitmentLoaded = false;
   const crmById = Object.fromEntries(crm.map(c => [c.id, c]));
+  const classifiedPartners = new Set();
+  const crmIndustry = lead => typeof lead?.x_studio_rubro_industria === 'string'
+    ? lead.x_studio_rubro_industria.trim() : '';
+  function orderIndustry_(order) {
+    // El rubro se carga para cada compra en su oportunidad, incluso en reposiciones.
+    // No se hereda de otra oportunidad ni de la ficha del contacto.
+    return crmIndustry(crmById[order.opportunity_id?.[0]]) || '(sin industria)';
+  }
   function orderClass_(order) {
     const value = crmById[order.opportunity_id?.[0]]?.x_studio_pedido_nuevo_reposicin;
     if (value === 'Pedido nuevo') return 1;
@@ -89,8 +85,8 @@ export function buildData_(orders, ordDate, pinfo, lines, catOf, crm, pick, stag
     if (o.commitment_date) commitmentLoaded = true;
     var p = o.partner_id ? pinfo[o.partner_id[0]] : null;
     var prov = (p && p.state_id) ? p.state_id[1].replace(' (AR)','') : '(sin provincia)';
-    var ind  = (p && p.industry_id) ? p.industry_id[1] : '(sin industria)';
-    ind = INDUSTRIAS_ES[ind] || ind;
+    var ind = orderIndustry_(o);
+    if (ind !== '(sin industria)' && o.partner_id) classifiedPartners.add(o.partner_id[0]);
     // La clasificación se carga en la oportunidad CRM, no se infiere del alta del cliente.
     // Sin vínculo o sin valor explícito queda sin clasificar.
     var clasePedido = orderClass_(o);
@@ -161,7 +157,7 @@ export function buildData_(orders, ordDate, pinfo, lines, catOf, crm, pick, stag
   pidsUsed.forEach(function (id) {
     var p = pinfo[id];
     if (p && p.state_id) provCount++;
-    if (p && p.industry_id) indCount++;
+    if (classifiedPartners.has(id)) indCount++;
   });
   var provinceCov = pidsUsed.length ? provCount / pidsUsed.length : 0;
   var industryCov = pidsUsed.length ? indCount / pidsUsed.length : 0;
@@ -222,6 +218,7 @@ export function buildData_(orders, ordDate, pinfo, lines, catOf, crm, pick, stag
       base: 'total',
       orderClassSource: options.orderClassSource || 'unavailable',
       lostReasonSource: options.lostReasonSource || 'unavailable',
+      industrySource: options.industrySource || 'unavailable',
       // Se quedan en 0 mientras exista algún frontend leyéndolas (ver anuladasPorNC_, eliminada).
       anuladasN: 0,
       anuladasMonto: 0,

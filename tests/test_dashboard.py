@@ -146,7 +146,7 @@ class DashboardTests(unittest.TestCase):
         province = self.page.locator('.card').filter(has=self.page.get_by_role('heading', name='Ventas por provincia', exact=True))
         self.assertEqual(['1', '1'], province.locator('.hval').all_text_contents())
         self.page.locator('[data-metric-group="industria"][data-metric-value="ordenes"]').click()
-        industry = self.page.locator('.card').filter(has=self.page.get_by_role('heading', name='Industria del cliente'))
+        industry = self.page.locator('.card').filter(has=self.page.get_by_role('heading', name='Industria de cada compra'))
         self.assertEqual(['1', '1'], industry.locator('.hval').all_text_contents())
         self.page.locator('[data-metric-group="provinciaMes"][data-metric-value="ordenes"]').click()
         province_month = self.page.locator('.card').filter(has=self.page.get_by_role('heading', name='Evolución mes a mes — 6 provincias principales'))
@@ -256,6 +256,39 @@ class DashboardTests(unittest.TestCase):
         pairs=chart.evaluate('svg => [...svg.querySelectorAll(".chart-value-label")].map((value,i) => { const count=svg.querySelectorAll(".chart-count-label")[i]; const a=value.getBoundingClientRect(), b=count.getBoundingClientRect(); return a.bottom<=b.top || b.bottom<=a.top; })')
         self.assertTrue(all(pairs), 'amount and count labels must remain separate, including zero-sale months')
 
+    def test_monthly_evolution_distinguishes_sales_and_order_percentage_changes(self):
+        raw=copy.deepcopy(RAW)
+        raw['meta'].update(day0='2026-08-01',dateFrom='2026-08-01')
+        raw['dict']['MON']=['2026-08','2026-09']
+        raw['O']=[[0,0,0,0,0,0,1000,10,0],
+                  [1,0,0,0,0,0,200,40,0],[1,0,0,0,0,0,300,41,0]]
+        self.load(raw)
+        self.page.select_option('#fPer','all')
+        chart=self.page.locator('#app svg[aria-label^="Ventas confirmadas"]')
+        self.assertIn('Ventas ($)',chart.text_content())
+        self.assertIn('Órdenes',chart.text_content())
+        self.assertEqual(['—','-50%'],chart.locator('.chart-delta-value').all_text_contents())
+        self.assertEqual(['—','+100%'],chart.locator('.chart-delta-count').all_text_contents())
+        self.assertNotEqual(chart.locator('.chart-delta-value').last.get_attribute('fill'),
+                            chart.locator('.chart-delta-count').last.get_attribute('fill'))
+
+    def test_monthly_evolution_missing_exchange_rate_keeps_order_variation(self):
+        self.load()
+        result=self.page.evaluate('''() => {
+          const holder=document.createElement('div');
+          holder.innerHTML=window.__chartSVG([
+            {lbl:'Mar',v:100,n:2},{lbl:'Abr',v:0,n:3,noRate:true},
+            {lbl:'May',v:150,n:6},{lbl:'Jun',v:0,n:0},{lbl:'Jul',v:50,n:1}
+          ],{line:true,delta:true,deltaCounts:true,h:292});
+          return {amounts:[...holder.querySelectorAll('.chart-delta-value')].map(t=>t.textContent),
+            counts:[...holder.querySelectorAll('.chart-delta-count')].map(t=>t.textContent)};
+        }''')
+        self.assertEqual(['—','—','—','-100%','—'],result['amounts'])
+        self.assertEqual(['—','+50%','+100%','-100%','—'],result['counts'])
+        self.page.click('[data-cur="USD"]')
+        chart=self.page.locator('#app svg[aria-label^="Ventas confirmadas"]')
+        self.assertIn('Ventas (US$)',chart.text_content())
+
     def test_tiendanube_only_appears_in_channel_and_general_includes_odoo_web_sales(self):
         self.load()
         self.assertEqual(['Todas', 'Ana'], self.page.locator('#fVen option').all_text_contents())
@@ -291,7 +324,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('1 orden sin clasificar', ticket.inner_text())
         self.assertIn('1 orden', ticket.inner_text())
         self.assertIn('0 órdenes', ticket.inner_text())
-        self.assertIn('Industria del cliente', self.text())
+        self.assertIn('Industria de cada compra', self.text())
         self.assertIn('Salud', self.text())
 
     def test_monthly_order_delta_uses_order_count_not_amount(self):
@@ -305,9 +338,10 @@ class DashboardTests(unittest.TestCase):
         raw['L'] = []
         self.load(raw)
         self.page.select_option('#fPer', 'all')
-        chart = self.page.locator('svg[aria-label="Ventas confirmadas y cantidad de órdenes por mes, con variación mensual de órdenes"]')
-        self.assertIn('+100%', chart.text_content())
-        self.assertIn('variación de la cantidad de órdenes', self.text())
+        chart = self.page.locator('svg[aria-label^="Ventas confirmadas"]')
+        self.assertEqual(['—','+100%'], chart.locator('.chart-delta-count').all_text_contents())
+        self.assertEqual(['—','+100%'], chart.locator('.chart-delta-value').all_text_contents())
+        self.assertIn('dos variaciones porcentuales', self.text())
 
     def test_web_channel_hides_all_crm(self):
         self.setup_tn()
@@ -901,40 +935,54 @@ class DashboardTests(unittest.TestCase):
 
     def test_monthly_chart_labels_do_not_overlap_each_other_or_the_line(self):
         self.load()
-        result=self.page.evaluate('''() => {
-          const amounts=[43.1,39.8,28.4,25.9,17.1,24.3,36.9];
-          const counts=[136,112,91,74,73,93,115];
-          const points=amounts.map((v,i)=>({lbl:['Mar','Abr','May','Jun','Jul','Ago','Sep'][i],v:v*1e6,n:counts[i]}));
+        results=self.page.evaluate('''cases => cases.map(({amounts,counts}) => {
+          const points=amounts.map((v,i)=>({lbl:['Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov'][i],v,n:counts[i]}));
           const holder=document.createElement('div');
-          holder.innerHTML=window.__chartSVG(points,{line:true,delta:true,h:265,fmt:window.__chartMoney});
+          holder.innerHTML=window.__chartSVG(points,{line:true,delta:true,deltaCounts:true,h:292,fmt:window.__chartMoney});
           document.body.appendChild(holder);
           const svg=holder.querySelector('svg');
           const values=[...svg.querySelectorAll('.chart-value-label')];
           const orders=[...svg.querySelectorAll('.chart-count-label')];
+          const box=label=>{const b=label.getBBox();return {x:b.x-2,y:b.y-2,width:b.width+4,height:b.height+4};};
           const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
-          const labels=[...values,...orders];
+          const labels=[...values,...orders,...svg.querySelectorAll('.chart-delta-value,.chart-delta-count')];
           const conflicts=[];
           labels.forEach((a,i)=>labels.slice(i+1).forEach(b=>{
-            if(overlap(a.getBBox(),b.getBBox()))conflicts.push([a.textContent,b.textContent]);
+            if(overlap(box(a),box(b)))conflicts.push([a.textContent,b.textContent]);
           }));
           const path=svg.querySelector('path');
           const crossings=[];
           for(let d=0;d<=path.getTotalLength();d+=1){
             const p=path.getPointAtLength(d);
             labels.forEach(label=>{
-              const b=label.getBBox();
+              const b=box(label);
               if(p.x>=b.x&&p.x<=b.x+b.width&&p.y>=b.y&&p.y<=b.y+b.height)
                 crossings.push(label.textContent);
             });
           }
-          return {values:values.length,orders:orders.length,conflicts,crossings,
+          const bounds=svg.viewBox.baseVal;
+          const clipped=labels.filter(label=>{const b=box(label);return b.y<0||b.y+b.height>bounds.height;}).map(t=>t.textContent);
+          const result={values:values.length,orders:orders.length,conflicts,crossings,clipped,
             titles:svg.querySelectorAll('title').length};
-        }''')
-        self.assertEqual(7,result['values'])
-        self.assertEqual(7,result['orders'])
-        self.assertEqual([],result['conflicts'])
-        self.assertEqual([],result['crossings'])
-        self.assertEqual(0,result['titles'])
+          holder.remove();
+          return result;
+        })''',[
+          {'amounts':[43100000,39800000,28400000,25900000,17100000,24300000,36900000],
+           'counts':[136,112,91,74,73,93,115]},
+          # Exact series reported in the screenshot: Clarisa, March-November 2026.
+          {'amounts':[180404692,96885511,87314820,30370395,106372215,119726657,117994703,128019373,5126649],
+           'counts':[40,42,26,22,30,49,44,30,5]},
+          {'amounts':[0,0,0,5,0,1000000000,0,4,0],
+           'counts':[0,0,0,1,0,20,0,1,0]},
+        ])
+        for result,n in zip(results,[7,9,9]):
+            with self.subTest(points=n,result=result):
+                self.assertEqual(n,result['values'])
+                self.assertEqual(n,result['orders'])
+                self.assertEqual([],result['conflicts'])
+                self.assertEqual([],result['crossings'])
+                self.assertEqual([],result['clipped'])
+                self.assertEqual(0,result['titles'])
 
     def test_tiendanube_discount_detail_traces_coupon_and_escapes_code(self):
         self.setup_tn(tn_data={'commerce':{'discountOrders':2,'discountKnown':2,'couponOrders':1,'couponKnown':2,

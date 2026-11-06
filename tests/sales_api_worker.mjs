@@ -28,20 +28,53 @@ test('order classification comes only from the linked CRM opportunity', () => {
   assert.equal(raw.meta.orderClassSource, 'crm');
 });
 
-test('Odoo industries are stored in Spanish for the dashboard and Excel', () => {
-  const names = ['Other Services', 'Wholesale/Retail', 'Public Administration',
-    'Health/Social', 'Manufacturing', 'Extraterritorial', 'Finance/Insurance',
-    'Energy supply', 'Entertainment', 'Food/Hospitality'];
-  const expected = ['Otros servicios', 'Comercio mayorista y minorista', 'Administración pública',
-    'Salud y servicios sociales', 'Industria manufacturera', 'Organismos extraterritoriales',
-    'Finanzas y seguros', 'Suministro de energía', 'Entretenimiento', 'Gastronomía y hotelería'];
+test('CRM rubros are preserved in Spanish for the dashboard and Excel', () => {
+  const names = ['Sanidad', 'Industria', 'Revendedor', 'Organismo oficial'];
   const orders = names.map((_, i) => ({id: i + 1, date_order: '2026-10-10 12:00:00',
-    amount_total: 100, partner_id: [i + 1, `Client ${i + 1}`]}));
-  const partners = Object.fromEntries(names.map((name, i) => [i + 1,
-    {industry_id: [i + 1, name]}]));
-  const raw = buildData_(orders, {}, partners, [], {}, [], [], {}, [],
+    amount_total: 100, partner_id: [i + 1, `Client ${i + 1}`], opportunity_id:[i+1,'Opportunity']}));
+  const crm=names.map((name,i)=>({id:i+1,x_studio_rubro_industria:name}));
+  const raw = buildData_(orders, {}, {}, [], {}, crm, [], {}, [],
     {usd: {venta: 0}, usdMon: {}});
-  assert.deepEqual(raw.dict.IND, expected);
+  assert.deepEqual(raw.dict.IND, names);
+});
+
+test('industry belongs to each purchase and never inherits from another purchase or the contact', () => {
+  const orders = [
+    {partner_id: [1, 'Client'], opportunity_id: [11, 'Linked']},
+    {partner_id: [2, 'Client'], opportunity_id: [12, 'Empty']},
+    {partner_id: [3, 'Client']},
+    {partner_id: [4, 'Client']},
+    {partner_id: [5, 'Client']},
+    {partner_id: [6, 'Client']},
+    {partner_id: [7, 'Client']},
+    {},
+    {partner_id: [1, 'Client'], opportunity_id: [23, 'Another purchase']},
+    {partner_id: [1, 'Client'], opportunity_id: [999, 'Unavailable opportunity']}
+  ].map((order,i) => ({id:i+1,date_order:'2026-10-10 12:00:00',amount_total:100,...order}));
+  const crm = [
+    {id:11,partner_id:[1,'Client'],x_studio_rubro_industria:'Sanidad'},
+    {id:12,partner_id:[2,'Client'],x_studio_rubro_industria:false},
+    {id:13,partner_id:[2,'Client'],x_studio_rubro_industria:'Industria'},
+    {id:14,partner_id:[3,'Client'],x_studio_rubro_industria:'Comercio'},
+    {id:15,partner_id:[3,'Client'],x_studio_rubro_industria:'Comercio'},
+    {id:16,partner_id:[4,'Client'],x_studio_rubro_industria:'Sanidad'},
+    {id:17,partner_id:[4,'Client'],x_studio_rubro_industria:'Servicios'},
+    {id:18,partner_id:[5,'Client'],x_studio_rubro_industria:'Sanidad'},
+    {id:19,partner_id:[5,'Client'],x_studio_rubro_industria:'Servicios'},
+    {id:20,partner_id:[99,'Client'],x_studio_rubro_industria:'Sanidad'},
+    {id:21,partner_id:false,x_studio_rubro_industria:'Sanidad'},
+    {id:22,partner_id:[7,'Client'],x_studio_rubro_industria:false},
+    {id:23,partner_id:[1,'Client'],x_studio_rubro_industria:'Industria'}
+  ];
+  const partners = {1:{industry_id:[1,'Other Services']},5:{industry_id:[2,'Manufacturing']},
+    7:{industry_id:[3,'Health/Social']}};
+  const raw=buildData_(orders,{},partners,[],{},crm,[],{},[],
+    {usd:{venta:0},usdMon:{},industrySource:'crm_opportunity'});
+  assert.deepEqual(raw.O.map(order=>raw.dict.IND[order[5]]),
+    ['Sanidad','(sin industria)','(sin industria)','(sin industria)','(sin industria)',
+      '(sin industria)','(sin industria)','(sin industria)','Industria','(sin industria)']);
+  assert.equal(raw.meta.industryCov,1/7);
+  assert.equal(raw.meta.industrySource,'crm_opportunity');
 });
 
 test('the migrated hash verifies the unchanged legacy password', async () => {
