@@ -14,12 +14,24 @@ export async function readDataset(db) {
 
 export async function writeDataset(db, raw) {
   const json = JSON.stringify(raw);
-  const statements = [db.prepare('DELETE FROM dataset')];
+  const statements = [];
+  let chunks = 0;
   for (let i = 0, id = 0; i < json.length; i += 7000, id++) {
-    statements.push(db.prepare('INSERT INTO dataset (id,payload,updated_at) VALUES (?,?,datetime(\'now\'))')
+    statements.push(db.prepare(`INSERT INTO dataset (id,payload,updated_at) VALUES (?,?,datetime('now'))
+      ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at
+      WHERE dataset.payload IS NOT excluded.payload`)
       .bind(id, json.slice(i, i + 7000)));
+    chunks++;
   }
-  await db.batch(statements);
+  // El batch es una transacción: una lectura ve un snapshot completo, incluso
+  // si falla un fragmento o el nuevo JSON es más corto. La comparación ocurre
+  // en SQL, sin una lectura previa que pueda quedar obsoleta entre dos syncs.
+  statements.push(db.prepare('DELETE FROM dataset WHERE id >= ?').bind(chunks));
+  const results = await db.batch(statements);
+  console.log(JSON.stringify({event: 'd1_dataset_write', chunks,
+    queries: statements.length,
+    rowsRead: results?.reduce((n, r) => n + Number(r.meta?.rows_read || 0), 0),
+    rowsWritten: results?.reduce((n, r) => n + Number(r.meta?.rows_written || 0), 0)}));
 }
 
 export async function readObjectives(db, mes) {
