@@ -125,7 +125,7 @@ export async function syncSales(env) {
   const ordDate = Object.fromEntries(orders.map(o => [o.id, o.date_order]));
   const partnerIds = [...new Set(orders.map(o => o.partner_id?.[0]).filter(Boolean))];
   const pinfo = Object.fromEntries((await odoo.readIds('res.partner', partnerIds,
-    ['state_id', 'city', 'industry_id', 'create_date'])).map(p => [p.id, p]));
+    ['state_id', 'city', 'create_date'])).map(p => [p.id, p]));
   const lines = await odoo.paged('sale.order.line',
     [['order_id.state', 'in', CONFIRMED], ['order_id.date_order', '>=', env.DATA_FROM], ['product_id', '!=', false]],
     ['order_id', 'product_id', 'product_uom_qty', 'qty_delivered', 'price_subtotal', 'price_total']);
@@ -144,7 +144,7 @@ export async function syncSales(env) {
     stageOrder.sort((a, b) => a.sequence - b.sequence || a.id - b.id);
   } catch { /* CRM graph can still render with stage names alone. */ }
 
-  let crm = [], orderClassSource = 'unavailable', lostReasonSource = 'unavailable';
+  let crm = [], orderClassSource = 'unavailable', lostReasonSource = 'unavailable', industrySource = 'unavailable';
   try {
     const definitions = await odoo.execute('crm.lead', 'fields_get', [], {attributes: ['type']});
     const fields = ['user_id', 'stage_id', 'create_date', 'active'];
@@ -156,9 +156,13 @@ export async function syncSales(env) {
       fields.push('x_studio_pedido_nuevo_reposicin');
       orderClassSource = 'crm';
     }
+    if (definitions?.x_studio_rubro_industria) {
+      fields.push('x_studio_rubro_industria');
+      industrySource = 'crm_opportunity';
+    }
     crm = await odoo.paged('crm.lead', [], fields, 2000,
       {context: {active_test: false, lang: 'es_AR'}});
-  } catch { orderClassSource = 'unavailable'; lostReasonSource = 'unavailable'; /* Keep sales data available if the optional CRM model fails. */ }
+  } catch { orderClassSource = 'unavailable'; lostReasonSource = 'unavailable'; industrySource = 'unavailable'; /* Keep sales data available if the optional CRM model fails. */ }
   let pick = [];
   try {
     pick = await odoo.searchRead('stock.picking', [['picking_type_code', '=', 'outgoing']],
@@ -167,7 +171,7 @@ export async function syncSales(env) {
 
   const usd = await fetchUsd(env.DB);
   const raw = buildData_(orders, ordDate, pinfo, lines, catOf, crm, pick, stageInfo, stageOrder,
-    {...usd, orderClassSource, lostReasonSource});
+    {...usd, orderClassSource, lostReasonSource, industrySource});
   await writeDataset(env.DB, raw);
   return {pull: raw.pull, orders: raw.O.length, lines: raw.L.length, crm: raw.C.length};
 }

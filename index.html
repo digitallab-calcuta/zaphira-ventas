@@ -1230,16 +1230,19 @@ function smoothPath(p){
 function chartSVG(pts,opt){
   opt=opt||{};
   const line=!!opt.line, fmt=opt.fmt||n0, fmtN=opt.fmtN||n0;
+  const dualDelta=!!(opt.delta&&line&&opt.deltaCounts);
   /* W ≈ ancho real de la tarjeta: si el viewBox fuera más angosto, el SVG se escalaría hacia
      arriba y tanto la altura como las tipografías crecerían de más. */
-  /* Con opt.delta se reserva una segunda línea abajo para la variación mes contra mes. */
-  const W=Math.max(1000,74+(line?64:24)+pts.length*94),H=opt.h||230,pl=74,pr=line?64:24,tp=14,bt=opt.delta?44:28;
+  /* Las variaciones de monto y cantidad tienen filas y rótulos separados. */
+  const pl=dualDelta?90:74,pr=line?64:24;
+  const headroom=opt.labelHeadroom?48:0;
+  const W=Math.max(1000,pl+pr+pts.length*94),H=(opt.h||230)+headroom,tp=14+headroom,bt=dualDelta?70:opt.delta?44:28;
   const iw=W-pl-pr, ih=H-tp-bt;
   const rawMaxV=niceMax(Math.max.apply(null,pts.map(p=>p.v).concat([0])));
   const rawMaxN=niceMax(Math.max.apply(null,pts.map(p=>p.n||0).concat([0])));
   const maxV=opt.integerValues?Math.max(4,Math.ceil(rawMaxV/4)*4):rawMaxV;
   const maxN=opt.integerCounts?Math.max(4,Math.ceil(rawMaxN/4)*4):rawMaxN;
-  const band=iw/Math.max(pts.length,1), bw=Math.min(72,band*0.55);
+  const band=iw/Math.max(pts.length,1), bw=Math.min(72,band*(line?0.72:0.55));
   const cx=i=>pl+band*i+band/2;
   const yV=v=>tp+ih-(v/maxV)*ih, yN=n=>tp+ih-(n/maxN)*ih;
   let g='';
@@ -1251,6 +1254,7 @@ function chartSVG(pts,opt){
   }
   let bars='',lbl='';
   const countY=[]; // baselines elegidas junto al importe para evitar choques entre las series
+  let needsHeadroom=false;
   pts.forEach((p,i)=>{
     const h=p.noRate?3:Math.max(2,ih-(yV(p.v)-tp)), y=tp+ih-h, x=cx(i);
     bars+=`<rect x="${(x-bw/2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${p.noRate?'#c3ccd6':(opt.barColor||'var(--fill-primary)')}" opacity=".9"/>`;
@@ -1272,6 +1276,7 @@ function chartSVG(pts,opt){
         {y:pointY+slope+34,inside:true},
         {y:pointY+slope+50,inside:true},
         {y:pointY+slope+68,inside:true},
+        {y:tp+ih-12,inside:true},
         {y:pointY-slope-10,inside:true},
         {y:y-8,inside:false},
         {y:Math.min(y-8,pointY-slope-12),inside:false},
@@ -1287,16 +1292,30 @@ function chartSVG(pts,opt){
       const pair=values.flatMap(v=>counts.map(c=>({v,c}))).find(({v,c})=>
         validValue(v)&&c>=tp+11&&c<=tp+ih-4&&Math.abs(v.y-c)>=28);
       if(pair){inside=pair.v.inside;labelY=pair.v.y;countY[i]=pair.c;}
-      else countY[i]=Math.max(tp+11,Math.min(tp+ih-4,counts[0]>=tp+11?counts[0]:counts[2]));
+      else {
+        // Si no entra ningún par, se reserva espacio por encima del gráfico y se
+        // colocan AMBAS etiquetas allí. No se deja una posición anterior sin validar.
+        needsHeadroom=true;inside=false;labelY=15;countY[i]=43;
+      }
     }
     if(opt.values!==false)lbl+=inside
       ? `<text class="chart-value-label" x="${x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="12" font-weight="600" fill="#fff" stroke="${opt.barColor||'var(--fill-primary)'}" stroke-width="4" paint-order="stroke" stroke-linejoin="round">${txt}</text>`
       : `<text class="chart-value-label" x="${x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-secondary)" stroke="#fff" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round">${txt}</text>`;
-    lbl+=`<text x="${x.toFixed(1)}" y="${((opt.delta?H-24:H-8)).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--text-muted)">${p.lbl}</text>`;
+    lbl+=`<text x="${x.toFixed(1)}" y="${(dualDelta?H-54:opt.delta?H-24:H-8).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--text-muted)">${p.lbl}</text>`;
     /* Variación contra el mes anterior, debajo del nombre del mes. Se omite en el primer mes (no
        tiene con qué comparar) y en los meses sin cotización, donde el valor es 0 por falta de dato
        y no por falta de ventas: ahí un "-100%" sería directamente falso. */
-    if(opt.delta&&i>0&&(opt.deltaOn==='n'||!p.noRate&&!pts[i-1].noRate)){
+    if(dualDelta){
+      const prev=pts[i-1];
+      const amount=i>0&&!p.noRate&&!prev.noRate?pct(p.v,prev.v):null;
+      // La cantidad sigue siendo comparable aunque falte la cotización del monto.
+      const count=i>0?pct(p.n,prev.n):null;
+      const deltaRow=(value,y,cls)=>{
+        const col=value===null||Math.abs(value)<0.5?'var(--text-muted)':value>0?'var(--text-success)':'var(--text-danger)';
+        return `<text class="${cls}" x="${x.toFixed(1)}" y="${y}" text-anchor="middle" font-size="11.5" font-weight="700" fill="${col}">${value===null?'—':dltTxt(value)}</text>`;
+      };
+      lbl+=deltaRow(amount,H-32,'chart-delta-value')+deltaRow(count,H-12,'chart-delta-count');
+    }else if(opt.delta&&i>0&&(opt.deltaOn==='n'||!p.noRate&&!pts[i-1].noRate)){
       const pv=opt.deltaOn==='n'?pct(p.n||0,pts[i-1].n||0):pct(p.v,pts[i-1].v);
       if(pv!==null){
         const col=Math.abs(pv)<0.5?'var(--text-muted)':(pv>0?'var(--text-success)':'var(--text-danger)');
@@ -1304,6 +1323,12 @@ function chartSVG(pts,opt){
       }
     }
   });
+  if(needsHeadroom&&line&&opt.values!==false&&!headroom)
+    return chartSVG(pts,{...opt,labelHeadroom:true});
+  if(dualDelta){
+    lbl+=`<text x="${pl-9}" y="${H-32}" text-anchor="end" font-size="11.5" font-weight="600" fill="var(--text-secondary)">${opt.deltaValueLabel||'Ventas ($)'}</text>`
+      +`<text x="${pl-9}" y="${H-12}" text-anchor="end" font-size="11.5" font-weight="600" fill="${SERIE2}">Órdenes</text>`;
+  }
   let ln='';
   if(line){
     const lp=pts.map((p,i)=>[cx(i),yN(p.n||0)]);
@@ -1895,10 +1920,10 @@ function render(A,D,PREV){
      no del módulo de facturación. Decirle "facturación" fue lo que hizo dudar del número. */
   sec(A,'Ventas confirmadas — evolución mensual'+curTag);
   const evoChart=chartSVG(D.meses.map(x=>({lbl:x.m,v:x.ventas,n:x.nv,noRate:x.noRate})),
-    {line:true,delta:true,deltaOn:'n',fmt:M,h:265,aria:'Ventas confirmadas y cantidad de órdenes por mes, con variación mensual de órdenes'});
+    {line:true,delta:true,deltaCounts:true,deltaValueLabel:CUR==='USD'?'Ventas (US$)':'Ventas ($)',fmt:M,h:292,aria:'Ventas confirmadas y cantidad de órdenes por mes, con variaciones porcentuales separadas de ventas y órdenes'});
   A.appendChild(el(`<div class="card"><h3>Evolución mensual — ventas y órdenes de compra</h3>${evoChart}
     ${legendHTML([{c:'var(--fill-primary)',t:'Ventas confirmadas (eje izquierdo)'},{c:SERIE2,t:'Órdenes de compra (eje derecho)',line:1}])}
-    <div class="cmpnote">Bajo cada mes, la variación de la cantidad de órdenes contra el mes anterior. Las barras muestran el monto con IVA de las órdenes confirmadas en Odoo, imputado a la fecha de la venta. La extracción comienza el ${fmtFecha(offToIso(MINOFF))}; desde allí los meses sin órdenes se muestran en cero.</div></div>`));
+    <div class="cmpnote">Bajo cada mes, dos variaciones porcentuales contra el mes anterior: <b>Ventas (${CUR==='USD'?'US$':'$'})</b>, sobre el monto vendido, y <b>Órdenes</b>, sobre la cantidad de compras. «—» indica que no hay base de comparación o falta cotización. Monto con IVA incluido de las órdenes confirmadas en Odoo, imputado a la fecha de la venta. La extracción de ventas comienza el ${fmtFecha(offToIso(MINOFF))}; desde allí los meses sin órdenes se muestran en cero.</div></div>`));
 
   if(esVendedora()){
     A.appendChild(el(`<div class="card" style="margin-top:12px">${evoTable(D.evo.lbl,D.evo.vendedora,M,{total:false})}</div>`));
@@ -2011,7 +2036,7 @@ function render(A,D,PREV){
       +'<div class="cmpnote">Monto con IVA o prendas de las líneas del canal Venta directa; se excluyen gastos, insumos y categorías sin prenda. La provincia sale del cliente de cada orden.</div></div>'));
   }
 
-  /* Industria del cliente primero; segmento y categoría describen el producto vendido. */
+  /* El rubro corresponde a la oportunidad de cada compra. */
   sec(A,'Ventas por industria y tipo de producto');
   const indMetric=METRIC.industria;
   const indRows=D.industria.filter(x=>!x.muted).sort((a,b)=>b[indMetric]-a[indMetric]).slice(0,6)
@@ -2020,8 +2045,8 @@ function render(A,D,PREV){
   const maxIndustria=Math.max(...indVisibles.map(x=>x[indMetric]),1);
   const industriaBarras=indRows.map(x=>hb(tnEscape(x.n),x[indMetric]/maxIndustria*100,indMetric==='monto'?M(x.monto):n0(x.ordenes),
     {muted:x.muted,color:x.muted?'#c3ccd6':'#1e3a6e'})).join('');
-  A.appendChild(el(`<div class="card"><h3>Industria del cliente</h3>${metricSwitch('industria',[['monto','Monto'],['ordenes','Órdenes']])}${industriaBarras||'<div class="pmsg">Sin ventas para este filtro.</div>'}
-    <div class="cmpnote">La industria proviene de la ficha del cliente en Odoo. «Sin industria» identifica ventas cuyo cliente aún no tiene ese dato cargado.</div></div>`));
+  A.appendChild(el(`<div class="card"><h3>Industria de cada compra</h3>${metricSwitch('industria',[['monto','Monto'],['ordenes','Órdenes']])}${industriaBarras||'<div class="pmsg">Sin ventas para este filtro.</div>'}
+    <div class="cmpnote">La industria corresponde a «Rubro - Industria» de la oportunidad vinculada a cada compra en Odoo, sea un pedido nuevo o una reposición. «Sin industria» indica que esa oportunidad no tiene el rubro cargado o que la orden no tiene una oportunidad vinculada. No se traslada el rubro de otras compras del cliente.</div></div>`));
   if(!D.ordenesCategoriaDisponibles&&METRIC.segmento==='ordenes')METRIC.segmento='prendas';
   if(!D.ordenesCategoriaDisponibles&&METRIC.categoria==='ordenes')METRIC.categoria='prendas';
   const segMetric=METRIC.segmento,catMetric=METRIC.categoria;
