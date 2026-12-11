@@ -690,9 +690,9 @@ function elegirCanal(value, general=false){
       PERIODO_EDITADO_ODOO=PERIODO_EDITADO;
       F=FILTROS_TN?{...FILTROS_TN}:{...F,ven:'',can:''};
       PERIODO_EDITADO=PERIODO_EDITADO_TN;
+      VISTA='tienda';
       if(!FILTROS_TN)setPeriod('mtd');
     }
-    VISTA='tienda';
   }else{
     if(VISTA==='tienda'){
       FILTROS_TN={...F};
@@ -831,7 +831,7 @@ const HASDAY=!!(RAW.meta.day0 && RAW.O.length && RAW.O[0].length>7);
      resto        → la ventana inmediatamente anterior, del mismo largo
    "Todo el período" no compara contra nada: no hay un antes. */
 function prevRange(){
-  if(!HASDAY||F.from===null||F.to===null) return null;
+  if(F.from===null||F.to===null) return null;
   const A=offToDate(F.from), B=offToDate(F.to);
   const mk=(y,m,d)=>Date.UTC(y,m,d)/DAY_MS-DAY0;   // Date.UTC(y,m,0) = último día del mes m-1
   if(F.per==='mtd'||F.per==='lastmon'){
@@ -1332,7 +1332,7 @@ const legendHTML=items=>'<div class="legend">'+items.map(x=>
 function row2(A,h1,c1,h2,c2,flex1){A.appendChild(el(`<div class="duo"><div class="card" style="flex:${flex1||1};min-width:min(300px,100%)"><h3>${h1}</h3>${c1}</div><div class="card" style="flex:1;min-width:min(260px,100%)"><h3>${h2}</h3>${c2}</div></div>`));}
 
 /* Se inserta en el módulo principal al publicar; no contiene credenciales. */
-const TN = {data:null, key:'', pending:false, error:'', sequence:0};
+const TN = {data:null, key:'', pending:false, error:'', sequence:0, previous:null};
 const tnEscape = value => String(value??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function tnSelectedRange(){
   return {from:offToIso(F.from??TN_MINOFF),to:offToIso(F.to??TODAY)};
@@ -1347,6 +1347,50 @@ function tnAmounts(data){
     total+=day.paidTotalArs/r;
   }
   return {total:missing?null:total,missing};
+}
+function tnKpiValues({summary},total){
+  const {paid,paidUnits,garmentUnits}=summary;
+  return {total,paid,garmentUnits,
+    ticket:paid&&total!==null?total/paid:null,
+    itemsPerOrder:paid?paidUnits/paid:null};
+}
+async function renderTnComparison(A,kpis,cards,current){
+  const previous=prevRange();
+  if(!previous)return;
+  const note=el('<div class="cmpnote tn-comparison" role="status"></div>');
+  A.appendChild(note);
+  const status=note.firstElementChild;
+  if(previous[0]<TN_MINOFF){
+    status.textContent='La comparativa requiere datos anteriores a enero de 2026.';
+    return;
+  }
+  const [from,to]=previous.map(offToIso);
+  const dates=fmtFecha(from)+' a '+fmtFecha(to);
+  const label=(F.per==='lastmon'?'':'el ')+prevLabel();
+  const period=['mtd','lastmon','ytd'].includes(F.per)?label+' ('+dates+')':'el período del '+dates;
+  status.textContent='Cargando comparativa con '+period+'…';
+  const key=from+'|'+to;
+  if(TN.previous?.key!==key){
+    TN.previous={key,request:consultarTiendanube({from,to}).catch(()=>null)};
+  }
+  const data=await TN.previous.request;
+  // El filtro o la moneda pueden cambiar mientras se consulta el período anterior.
+  if(!kpis.isConnected)return;
+  if(!data?.configured){
+    status.textContent='No se pudo cargar la comparativa con '+period+'.';
+    return;
+  }
+  const base=tnKpiValues(data,tnAmounts(data).total);
+  const nodes=kpis.querySelectorAll('.kpi');
+  cards.forEach(([,,,metric],i)=>{
+    if(!metric)return;
+    const a=current[metric],b=base[metric];
+    const badge=Number.isFinite(a)&&Number.isFinite(b)?dltBadge(a,b,'vs '+period)
+      :'<span class="dlt dlt--flat" title="Datos insuficientes para comparar">—</span>';
+    nodes[i].insertAdjacentHTML('beforeend',badge);
+  });
+  status.textContent='Las variaciones comparan contra '+period+'.'+
+    (data.stale?' Se usó la última consulta válida del período de comparación.':'');
 }
 // Completar días sin pedidos antes de agrupar evita ocultar períodos sin actividad.
 // Semanas calendario lunes-domingo; los extremos del filtro pueden ser parciales.
@@ -1448,19 +1492,24 @@ function renderTnCommerce(A,data){
   row2(box.firstElementChild,'Medios / proveedores de pago','<div class="pmsg">Cantidad y participación de pedidos pagados por el medio registrado en Tiendanube.</div>'+tnRanking(c.providers.map(p=>({label:p.name,value:p.orders})),paid,'ped.'),
     'Estado de envío de pedidos pagados','<div class="pmsg">Estado actual de los pedidos del período. La antigüedad se cuenta desde su creación; no implica que estén fuera del plazo de entrega.</div>'+tnRanking(c.shipping.map(s=>({label:labels[s.name]||s.name,value:s.orders})),paid,'ped.'));
 }
+async function consultarTiendanube(range){
+  const data=await api('tiendanube',{token:USER.token,...range},180000);
+  if(!data?.ok) throw new Error(data?.error||'No se pudo consultar Tiendanube.');
+  if(data.configured&&(!data.summary||!Array.isArray(data.daily)||!data.abandoned)) throw new Error('El backend todavía no tiene habilitada esta sección.');
+  return data;
+}
 async function cargarTiendanube(force=false,range=tnSelectedRange()){
   if(!puedeVerTiendanube()) return;
   const key=range.from+'|'+range.to;
   if(TN.pending&&TN.key===key) return;
   if(!force&&TN.key===key&&(TN.data||TN.error)) return;
   const sequence=++TN.sequence;
+  if(force)TN.previous=null;
   TN.key=key;TN.pending=true;TN.data=null;TN.error='';
   go();
   try{
-    const r=await api('tiendanube',{token:USER.token,...range},180000);
+    const r=await consultarTiendanube(range);
     if(sequence!==TN.sequence) return;
-    if(!r?.ok) throw new Error(r?.error||'No se pudo consultar Tiendanube.');
-    if(r.configured&&(!r.summary||!Array.isArray(r.daily)||!r.abandoned)) throw new Error('El backend todavía no tiene habilitada esta sección.');
     TN.data=r;
   }catch(e){if(sequence===TN.sequence) TN.error=e?.name==='AbortError'?'La consulta demoró demasiado. Probá un período más corto.':e.message;}
   finally{if(sequence===TN.sequence){TN.pending=false;if(VISTA==='tienda'||(VISTA==='tablero'&&F.can===''&&F.ven===''))go();}}
@@ -1480,14 +1529,15 @@ function renderTiendanube(A){
   if(!data){return;}
   if(!data.configured){A.appendChild(el('<div class="card"><h3>Conexión pendiente</h3><div class="pmsg">Todavía falta habilitar la conexión de Tiendanube en el servidor.</div></div>'));return;}
   const s=data.summary, amounts=tnAmounts(data), moneyTN=value=>value===null?'Sin dato completo':moneyFull(value);
+  const current=tnKpiValues(data,amounts.total);
   const stamp=new Date(data.updatedAt).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires'});
   const status=el('<div class="cmpnote" style="margin-bottom:12px" role="status"></div>');
   status.firstElementChild.textContent=(data.stale?'Última consulta válida: ':'Actualizado: ')+stamp+(data.stale?' · '+data.warning:' · Las consultas se reutilizan hasta 5 minutos.');A.appendChild(status);
   A.appendChild(el(barraObjetivoTiendanube(data,range)));
   const cards=[
-    ['Importe de pedidos pagados',moneyTN(amounts.total),CUR+' · incluye envío y descuentos'],
-    ['Pedidos pagados',n0(s.paid),'Sin cancelados ni reembolsados'],
-    ['Ticket promedio de pedidos pagados',s.paid?moneyTN(amounts.total===null?null:amounts.total/s.paid):'Sin pedidos pagados','Importe / pedidos pagados'],
+    ['Importe de pedidos pagados',moneyTN(current.total),CUR+' · incluye envío y descuentos','total'],
+    ['Pedidos pagados',n0(current.paid),'Sin cancelados ni reembolsados','paid'],
+    ['Ticket promedio de pedidos pagados',s.paid?moneyTN(current.ticket):'Sin pedidos pagados','Importe / pedidos pagados','ticket'],
     ['Pedidos creados',n0(s.orders),'Todos los estados'],
     ['Pendientes de pago',n0(s.pending),'Incluye pagos autorizados'],
     ['Cancelados',n0(s.cancelled),'Estado actual del pedido'],
@@ -1495,11 +1545,13 @@ function renderTiendanube(A){
     ['Pagos o reembolsos parciales',n0(s.partial),'Fuera del importe pagado'],
     ['Ítems comprados',n0(s.paidUnits),'Cada prenda suelta o combo es un ítem'],
     ['Combos vendidos',Number.isFinite(s.comboUnits)?n0(s.comboUnits):'Sin dato','Ítems que contienen varias prendas'],
-    ['Prendas vendidas',Number.isFinite(s.garmentUnits)?n0(s.garmentUnits):'Sin dato','Incluye las prendas de los combos'],
-    ['Ítems promedio por pedido pagado',s.paid?(s.paidUnits/s.paid).toLocaleString('es-AR',{maximumFractionDigits:2}):'Sin pedidos pagados','Ítems / pedidos pagados'],
+    ['Prendas vendidas',Number.isFinite(current.garmentUnits)?n0(current.garmentUnits):'Sin dato','Incluye las prendas de los combos','garmentUnits'],
+    ['Ítems promedio por pedido pagado',s.paid?current.itemsPerOrder.toLocaleString('es-AR',{maximumFractionDigits:2}):'Sin pedidos pagados','Ítems / pedidos pagados','itemsPerOrder'],
   ];
   if(s.other)cards.push(['Otros estados',n0(s.other),'Fuera del importe pagado']);
-  A.appendChild(el('<div class="kpis">'+cards.map(([l,v,n])=>`<div class="kpi"><div class="kl">${tnEscape(l)}</div><div class="kv">${tnEscape(v)}</div><div class="ks">${tnEscape(n)}</div></div>`).join('')+'</div>'));
+  const kpis=el('<div class="kpis">'+cards.map(([l,v,n])=>`<div class="kpi"><div class="kl">${tnEscape(l)}</div><div class="kv">${tnEscape(v)}</div><div class="ks">${tnEscape(n)}</div></div>`).join('')+'</div>');
+  A.appendChild(kpis);
+  renderTnComparison(A,kpis,cards,current);
   A.appendChild(el('<div class="cmpnote">El período corresponde a la creación del pedido; los estados son los actuales. El importe suma el total de los pedidos con pago completo. No representa facturación fiscal ni cobros por fecha de acreditación.</div>'));
   if(amounts.missing)A.appendChild(el(`<div class="card" style="margin-top:12px"><div class="pmsg">No se muestra un importe parcial: ${n0(amounts.missing)} pedidos pagados no tienen importe en ARS o cotización suficiente para la moneda elegida.</div></div>`));
   renderTnEvolution(A,data,amounts,range);
@@ -1529,7 +1581,7 @@ function go(){
   ['fVen','btnXlsx','btnCfg'].forEach(id=>{const node=document.getElementById(id);if(node)node.disabled=(web&&id!=='btnCfg')||(id==='fVen'&&esVendedora());});
   if(web){const r=tnSelectedRange();if(TN.key!==r.from+'|'+r.to){cargarTiendanube();return;}renderTiendanube(app);return;}
   if(VISTA==='config'){ renderConfig(app); return; }
-  const pr=prevRange();                       // null en "Todo el período": no hay un antes
+  const pr=HASDAY?prevRange():null;            // null en "Todo el período": no hay un antes
   render(app,compute(),pr?compute(pr):null);
 }
 

@@ -761,7 +761,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('de US$ 9', self.page.locator('.objbar').first.inner_text())
 
 
-    def setup_tn(self, stale=False, raw=None, start_view='', start_channel='', period='d30', objective=None, tn_data=None, goals_by_month=None, users=None, seller_name=None):
+    def setup_tn(self, stale=False, raw=None, start_view='', start_channel='', period='d30', objective=None, tn_data=None, goals_by_month=None, users=None, seller_name=None, responses_by_range=None):
         data = {'ok': True, 'configured': True, 'storeId': '1301166', 'updatedAt': '2026-09-29T15:00:00Z',
                 'summary': {'orders': 3, 'paid': 1, 'pending': 1, 'cancelled': 1, 'refunded': 0, 'partial': 0,
                             'other': 0, 'paidUnits': 2, 'comboUnits': 0, 'garmentUnits': 2},
@@ -779,13 +779,16 @@ class DashboardTests(unittest.TestCase):
             data.update(tn_data)
         if stale:
             data.update(stale=True, warning='Error temporal de Tiendanube.')
+        self.tn_requests=[]
         def handler(route):
             payload=route.request.post_data_json
             if payload.get('op') != 'tiendanube':
                 route.fallback()
                 return
             self.tn_request=payload
-            route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(data))
+            self.tn_requests.append(payload)
+            override=(responses_by_range or {}).get((payload['from'],payload['to']),{})
+            route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({**data, **override}))
         self.page.route('http://dashboard.test/api',handler)
         self.load(raw=raw, seller=seller_name is not None, seller_name=seller_name or 'Ana',
                   objective=objective, goals_by_month=goals_by_month, users=users)
@@ -828,6 +831,49 @@ class DashboardTests(unittest.TestCase):
         self.page.locator('.tn-evolution summary').click()
         self.assertIn('US$ 5', self.page.locator('.tn-evolution table').inner_text())
         self.assertIn('US$ 1', self.page.locator('.tn-commerce').inner_text())
+
+    def test_tiendanube_compares_month_to_date_even_without_odoo_sales(self):
+        raw=copy.deepcopy(RAW)
+        raw['rateMon']['2026-08']=2000
+        self.setup_tn(raw=raw, seller_name='Yeni', responses_by_range={
+            ('2026-08-01','2026-08-23'):{
+                'summary':{'paid':2,'paidUnits':2,'garmentUnits':4},
+                'daily':[{'date':'2026-08-15','paid':2,'paidTotalArs':4000,'missingAmounts':0}],
+            },
+        })
+        self.page.locator('.tn-comparison').get_by_text('Las variaciones comparan', exact=False).wait_for()
+        self.assertEqual([('2026-09-01','2026-09-23'),('2026-08-01','2026-08-23')],
+                         [(r['from'],r['to']) for r in self.tn_requests])
+        badges=self.page.locator('.kpis').first.locator('.dlt')
+        self.assertEqual(['+25%','-50%','+150%','-50%','+100%'],badges.all_text_contents())
+        self.page.click('[data-cur="USD"]')
+        self.page.locator('.tn-comparison').get_by_text('Las variaciones comparan', exact=False).wait_for()
+        self.assertEqual(['+150%','-50%','+400%','-50%','+100%'],badges.all_text_contents())
+        self.assertEqual(2,len(self.tn_requests))
+
+    def test_tiendanube_compares_full_previous_month_and_handles_missing_amounts(self):
+        self.setup_tn(responses_by_range={
+            ('2026-08-01','2026-08-31'):{
+                'daily':[{'date':'2026-08-15','orders':3,'paid':1,'paidTotalArs':5000,'missingAmounts':0}],
+            },
+            ('2026-07-01','2026-07-31'):{
+                'summary':{'paid':2,'paidUnits':4,'garmentUnits':4},
+                'daily':[{'date':'2026-07-15','paid':2,'missingAmounts':2}],
+            },
+        })
+        self.page.select_option('#fPer','lastmon')
+        self.page.get_by_text('Las variaciones comparan contra el mes previo (01/07/2026 a 31/07/2026).', exact=True).wait_for()
+        self.assertEqual(['—','-50%','—','-50%','0.0%'],
+                         self.page.locator('.kpis').first.locator('.dlt').all_text_contents())
+
+    def test_tiendanube_keeps_current_kpis_when_comparison_fails(self):
+        raw=copy.deepcopy(RAW)
+        raw['meta']['dateFrom']='2026-09-10'
+        self.setup_tn(raw=raw,responses_by_range={('2026-08-01','2026-08-23'):{'ok':False}})
+        self.page.get_by_text('No se pudo cargar la comparativa',exact=False).wait_for()
+        self.assertEqual('2026-09-01',self.tn_requests[0]['from'])
+        self.assertEqual('$ 5.000',self.page.locator('.kpis').first.locator('.kv').first.inner_text())
+        self.assertEqual(0,self.page.locator('.kpis').first.locator('.dlt').count())
 
     def test_tiendanube_labels_and_period_values_are_visible_on_chart(self):
         self.setup_tn(tn_data={'daily':[{'date':'2026-09-15','orders':3,'paid':1,
@@ -968,8 +1014,8 @@ class DashboardTests(unittest.TestCase):
     def test_tiendanube_month_default_sends_current_range_and_commerce_does_not_double_discount(self):
         self.setup_tn()
         self.assertEqual('mtd',self.page.locator('#fPer').input_value())
-        self.assertEqual('2026-09-01',self.tn_request['from'])
-        self.assertEqual('2026-09-23',self.tn_request['to'])
+        self.assertEqual('2026-09-01',self.tn_requests[0]['from'])
+        self.assertEqual('2026-09-23',self.tn_requests[0]['to'])
         self.assertIn('$ 1.000',self.page.locator('.tn-commerce').inner_text())
         self.assertIn('1 creados hace 7 días o más',self.page.locator('.tn-commerce').inner_text())
         self.assertIn('Transferencia',self.page.locator('.tn-commerce-charts').inner_text())
